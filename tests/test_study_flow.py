@@ -1,0 +1,64 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import library_db as db
+from study import generate_unit, grade, local_questions, study_units
+
+
+class StudyFlowTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"LECTURE_DB_PATH": str(Path(folder) / "test.sqlite3")}))
+        self.lecture = {
+            "course": "자료구조", "session": "1주차", "material": "자료.pdf", "transcript": "강의.txt",
+            "pages": ["스택\n나중에 넣은 항목을 먼저 꺼냅니다.", "큐\n먼저 넣은 항목을 먼저 꺼냅니다."],
+            "paragraphs": ["스택의 순서가 중요합니다."], "matches": [(1, 0.9)]
+        }
+
+    def test_account_scope_and_retry(self):
+        owner = db.authenticate("학생A", "local-demo-A", True)
+        other = db.authenticate("학생B", "local-demo-B", True)
+        lecture_id = db.save_lecture(owner, self.lecture)
+        self.assertEqual(lecture_id, db.save_lecture(owner, self.lecture))
+        self.assertIsNone(db.load_lecture(other, lecture_id))
+        units = study_units(self.lecture)
+        question = local_questions(units[0], units)[0]
+        with self.assertRaises(ValueError):
+            db.record_attempt(other, lecture_id, question, "큐", 0, "오답")
+        for answer in ["큐", "스택"]:
+            score, feedback = grade(question, answer, None)
+            db.record_attempt(owner, lecture_id, question, answer, score, feedback)
+        self.assertEqual([r["score"] for r in db.history(owner)], [1, 0])
+        self.assertEqual(db.history(other), [])
+
+    def test_ai_questions_require_real_evidence(self):
+        unit = study_units(self.lecture)[0]
+        questions = local_questions(unit, study_units(self.lecture))
+        questions[0]["options"] = ["스택", "큐", "트리", "그래프"]
+        response = {"summary": "스택을 복습합니다.", "questions": questions,
+                    "keywords": [{"term":"스택", "definition":"후입선출 자료구조", "importance":"높음"}]}
+        with patch("study.ask_model", return_value=response):
+            questions[0]["source"] = self.lecture["paragraphs"][0]
+            result = generate_unit(self.lecture, unit)
+            self.assertEqual(result["keywords"][0]["mentions"], 1)
+            self.assertEqual(result["questions"][0]["citation"], "녹취 문단 1")
+            questions[0]["source"] = "원문에 없는 내용"
+            with self.assertRaises(ValueError):
+                generate_unit(self.lecture, unit)
+
+    def test_saved_pdf_preview_is_scoped_to_the_owner(self):
+        user = db.authenticate("독자", "test-password", True)
+        other = db.authenticate("다른독자", "test-password", True)
+        lecture_id = db.save_lecture(user, self.lecture)
+        self.assertNotIn("pdf_bytes", db.load_lecture(user, lecture_id))
+        raw = (Path(__file__).resolve().parents[1] / "examples" / "storage.pdf").read_bytes()
+        self.assertEqual(lecture_id, db.save_lecture(user, self.lecture | {"pdf_bytes": raw}))
+        self.assertEqual(db.load_lecture(user, lecture_id)["pdf_bytes"], raw)
+        self.assertIsNone(db.load_lecture(other, lecture_id))
+        db.delete_lecture(other, lecture_id)
+        self.assertEqual(db.load_lecture(user, lecture_id)["pdf_bytes"], raw)
+        db.delete_lecture(user, lecture_id)
+        self.assertIsNone(db.load_lecture(user, lecture_id))

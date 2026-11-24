@@ -1,0 +1,11 @@
+.venv/
+models/
+data/
+__pycache__/
+*.py[cod]
+
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+local.settings.json

@@ -1,0 +1,9 @@
+.git/
+.venv/
+.streamlit/
+models/
+data/
+__pycache__/
+tests/
+.env*
+local.settings.json
