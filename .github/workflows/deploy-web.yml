@@ -1,0 +1,50 @@
+name: Deploy lecture web app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: app-lecture-assistant-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APP_NAME: app-lecture-assistant
+      RESOURCE_GROUP: app-lecture-assistant_group
+      AZURE_CORE_OUTPUT: none
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Package the committed application
+        run: git archive --format=zip --output="$RUNNER_TEMP/web.zip" HEAD
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Configure the Python build and Streamlit startup
+        run: |
+          az webapp config appsettings set --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --settings SCM_DO_BUILD_DURING_DEPLOYMENT=true
+          az webapp config set --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --startup-file "python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8000 --server.headless true"
+
+      - name: Deploy the web app
+        run: |
+          az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --type zip --src-path "$RUNNER_TEMP/web.zip" --track-status true
