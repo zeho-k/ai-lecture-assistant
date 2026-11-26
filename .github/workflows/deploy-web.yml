@@ -37,13 +37,6 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Configure the Python build and Streamlit startup
-        run: |
-          az webapp config appsettings set --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
-            --settings SCM_DO_BUILD_DURING_DEPLOYMENT=true
-          az webapp config set --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
-            --startup-file "python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8000 --server.headless true"
-
       - name: Deploy the web app
         run: |
           az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
