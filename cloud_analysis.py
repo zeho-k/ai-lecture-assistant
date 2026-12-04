@@ -10,8 +10,12 @@ from psycopg.types.json import Jsonb
 from cloud_jobs import enqueue, read_source, source_blob
 from library_db import postgres_connection
 from materials import collect_pages, extract_material, extract_transcript
-from study import ask_model, generate_unit, study_units
-from matching_rules import select_match, transcript_for_matching
+from study import ask_model, generate_unit, normalized, study_units
+from matching_rules import transcript_for_matching
+
+
+MATCH_BATCH_SIZE = 6
+MATCHING_VERSION = 2
 
 
 def embedding(text):
@@ -56,20 +60,77 @@ def embed_next(conn, job_id, preview):
     return len(pending) <= 4
 
 
-def vector_matches(conn, job_id, preview):
+def contains_quote(quote, source):
+    if not isinstance(quote, str):
+        return False
+    text = normalized(quote)
+    return len(text) >= 4 and text in normalized(source)
+
+
+def match_next(conn, job_id, preview):
+    progress = preview.setdefault("match_progress", [])
+    start = len(progress) + 1
+    paragraphs = preview["paragraphs"][start - 1:start - 1 + MATCH_BATCH_SIZE]
+    ranked = {number: {} for number in range(start, start + len(paragraphs))}
     rows = conn.execute("""
         SELECT t.position AS paragraph, matches.position AS page, matches.score
-        FROM chunks t LEFT JOIN LATERAL (
+        FROM chunks t CROSS JOIN LATERAL (
             SELECT p.position, 1 - (p.embedding <=> t.embedding) AS score FROM chunks p
-            WHERE p.job=t.job AND p.kind='page' ORDER BY score DESC, p.position LIMIT 2
-        ) matches ON true WHERE t.job=%s AND t.kind='transcript'
+            WHERE p.job=t.job AND p.kind='page' ORDER BY score DESC, p.position LIMIT 6
+        ) matches WHERE t.job=%s AND t.kind='transcript' AND t.position BETWEEN %s AND %s
         ORDER BY t.position, matches.score DESC, matches.position
-    """, (job_id,)).fetchall()
-    ranked = [[] for _ in preview["paragraphs"]]
+    """, (job_id, start, start + len(paragraphs) - 1)).fetchall()
     for row in rows:
-        if row["page"]:
-            ranked[row["paragraph"]-1].append((row["page"], row["score"]))
-    return [select_match(candidates) for candidates in ranked]
+        ranked[row["paragraph"]][row["page"]] = row["score"]
+
+    candidates = [
+        {"paragraph": number, "text": " ".join(body.split())[:1600], "pages": list(ranked[number])}
+        for number, body in enumerate(paragraphs, start)
+        if ranked[number]
+    ]
+    excerpts = {
+        page: " ".join(preview["pages"][page - 1].split())[:1000]
+        for candidate in candidates for page in candidate["pages"]
+    }
+    classified = {}
+    if candidates:
+        result = ask_model(
+            '녹취 문단마다 설명 대상과 구체적으로 같은 개념, 사례, 절차가 있는 후보 교재 페이지를 하나 선택하세요. '
+            '교재와 녹취의 언어가 달라도 전문용어 번역과 음성 인식 오류를 문맥으로 판단하세요. '
+            '강의 전체 주제만 같거나 후보를 구분할 근거가 부족하거나 교재에 없는 설명이면 page에 null을 넣으세요. '
+            'page는 해당 녹취의 pages 목록에서만 선택하세요. 선택한 경우 교재와 녹취에서 서로 연결을 뒷받침하는 '
+            '구체적인 원문 구절을 각각 그대로 인용하세요. 후보를 받는 모든 문단에 대해 JSON '
+            '{"matches":[{"paragraph":1,"page":2,"page_quote":"교재 인용","transcript_quote":"녹취 인용"}]} 형식으로 답하세요.',
+            {"녹취": candidates, "교재": excerpts},
+        )
+        entries = result.get("matches")
+        if not isinstance(entries, list) or any(
+            not isinstance(entry, dict) or type(entry.get("paragraph")) is not int for entry in entries
+        ):
+            raise ValueError("녹취 연결 응답 형식을 확인할 수 없습니다.")
+        classified = {entry["paragraph"]: entry for entry in entries}
+        if len(classified) != len(entries) or classified.keys() != {c["paragraph"] for c in candidates}:
+            raise ValueError("녹취 연결 응답의 문단 번호를 확인할 수 없습니다.")
+
+    for number, body in enumerate(paragraphs, start):
+        entry = classified.get(number, {})
+        page = entry.get("page")
+        scores = ranked[number]
+        if (type(page) is int and page in scores
+                and contains_quote(entry.get("page_quote"), excerpts[page])
+                and contains_quote(entry.get("transcript_quote"), body)):
+            progress.append((page, scores[page]))
+        else:
+            progress.append((None, next(iter(scores.values()), None)))
+
+    if len(progress) == len(preview["paragraphs"]):
+        previous = preview.pop("previous_matches", progress)
+        for old, new in zip(previous, progress, strict=True):
+            if old[0] != new[0]:
+                for page in (old[0], new[0]):
+                    preview["generated"].pop(str(page), None)
+        preview["matches"] = preview.pop("match_progress")
+        preview["matching_version"] = MATCHING_VERSION
 
 
 def read_pages(filename, raw):
@@ -102,12 +163,23 @@ def read_pages(filename, raw):
     raise ValueError("스캔 PDF의 문자 인식이 완료되지 않았습니다.")
 
 
-def advance(job_id):
+def advance(job_id, *, rematch=False):
     with postgres_connection() as conn:
         job = conn.execute("SELECT * FROM analysis_jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
-        if not job or job["status"] not in ("queued", "working"):
+        if not job or job["status"] not in ("queued", "working", "done"):
             return
         preview = job["preview"]
+        if job["status"] == "done" and preview is None:
+            if not rematch:
+                return
+            saved = conn.execute("SELECT payload FROM lectures WHERE id=%s AND owner=%s",
+                                 (job["lecture"], job["owner"])).fetchone()
+            if not saved:
+                return
+            preview = json.loads(saved["payload"])
+            if not preview["paragraphs"] or preview.get("matching_version") == MATCHING_VERSION:
+                return
+            preview["previous_matches"] = preview.pop("matches")
         if preview is None:
             preview = {field: job[field] for field in ("course", "session", "material", "transcript")}
             from materials import render_page
@@ -126,8 +198,8 @@ def advance(job_id):
             if not any(preview["pages"]):
                 raise ValueError("텍스트가 있는 PDF 또는 PPTX가 필요합니다.")
         elif "matches" not in preview:
-            if embed_next(conn, job_id, preview):
-                preview["matches"] = vector_matches(conn, job_id, preview)
+            if "match_progress" in preview or embed_next(conn, job_id, preview):
+                match_next(conn, job_id, preview)
         else:
             units = study_units(preview)
             unit = next((u for u in units if str(u["page"]) not in preview["generated"]), None)
@@ -143,7 +215,8 @@ def advance(job_id):
                     raise ValueError("전체 강의 요약이 비어 있습니다.")
                 preview["lecture_summary"] = result["summary"]
                 lecture = conn.execute("INSERT INTO lectures(owner,fingerprint,course,session,payload) "
-                                       "VALUES(%s,%s,%s,%s,%s) RETURNING id",
+                                       "VALUES(%s,%s,%s,%s,%s) ON CONFLICT(owner,fingerprint) "
+                                       "DO UPDATE SET payload=excluded.payload RETURNING id",
                                        (job["owner"], str(job_id), job["course"], job["session"],
                                         json.dumps(preview, ensure_ascii=False))).fetchone()
                 conn.execute("UPDATE analysis_jobs SET status='done', lecture=%s, preview=NULL WHERE id=%s",
@@ -152,5 +225,7 @@ def advance(job_id):
                 from library_db import PostgresQueries
                 set_details(PostgresQueries(conn), lecture["id"], preview)
                 return
-        conn.execute("UPDATE analysis_jobs SET status='working',preview=%s WHERE id=%s", (Jsonb(preview), job_id))
+        status = "done" if job["status"] == "done" else "working"
+        conn.execute("UPDATE analysis_jobs SET status=%s,preview=%s,error_message=NULL WHERE id=%s",
+                     (status, Jsonb(preview), job_id))
         enqueue(job_id)
