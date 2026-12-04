@@ -14,6 +14,13 @@ def normalized(text):
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
+def contains_quote(quote, source):
+    if not isinstance(quote, str):
+        return False
+    text = normalized(quote)
+    return len(text) >= 4 and text in normalized(source)
+
+
 def study_units(preview):
     units = []
     transcript = preview["paragraphs"]
@@ -92,6 +99,32 @@ def ask_model(instructions, data):
         return result
     except (requests.RequestException, ValueError, IndexError, TypeError, KeyError) as exc:
         raise ValueError("AI 응답을 처리하지 못했습니다. Azure 모델 배포와 연결 설정을 확인한 뒤 다시 시도해 주세요.") from exc
+
+
+def generate_recording_explanation(linked):
+    result = ask_model(
+        '이 슬라이드에 연결된 녹취만 읽고 교수 설명을 한국어로 정리하세요. '
+        '설명의 순서와 구체적인 예시를 살리고, 교수가 직접 강조한 내용만 강조로 표현하세요. '
+        'explanation은 짧은 글머리표 또는 문단으로 작성하세요. 설명의 근거를 evidence에 넣고, '
+        'paragraph는 제공된 녹취 문단 번호, quote는 해당 문단에서 그대로 인용한 구절을 쓰세요. '
+        '근거가 부족하면 explanation을 빈 문자열로, evidence를 빈 목록으로 반환하세요. '
+        'JSON 형식은 {"explanation":"설명","evidence":[{"paragraph":1,"quote":"녹취 인용"}]}입니다.',
+        {"녹취": [{"문단": number, "원문": body} for number, body in linked]},
+    )
+    text = result.get("explanation")
+    evidence = result.get("evidence")
+    if not isinstance(text, str) or not text.strip() or not isinstance(evidence, list) or not evidence:
+        return None
+    sources = dict(linked)
+    paragraphs = set()
+    for item in evidence:
+        if not isinstance(item, dict):
+            return None
+        number = item.get("paragraph")
+        if type(number) is not int or number not in sources or not contains_quote(item.get("quote"), sources[number]):
+            return None
+        paragraphs.add(number)
+    return {"text": text.strip(), "paragraphs": sorted(paragraphs)}
 
 
 def generate_unit(preview, unit):

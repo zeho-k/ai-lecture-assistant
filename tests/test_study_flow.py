@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import library_db as db
-from study import generate_unit, grade, local_questions, study_units
+from study import generate_recording_explanation, generate_unit, grade, local_questions, study_units
 
 
 class StudyFlowTests(unittest.TestCase):
@@ -48,6 +48,23 @@ class StudyFlowTests(unittest.TestCase):
             questions[0]["source"] = "원문에 없는 내용"
             with self.assertRaises(ValueError):
                 generate_unit(self.lecture, unit)
+
+    @patch("study.ask_model")
+    def test_recording_explanation_uses_only_verified_linked_transcript_quotes(self, ask):
+        linked = [(1, "스택의 순서가 중요합니다."), (4, "접시를 쌓을 때와 같은 방식입니다.")]
+        response = {
+            "explanation": "접시를 쌓는 예시로 스택의 순서를 설명했다.",
+            "evidence": [{"paragraph": 4, "quote": "접시를 쌓을 때"}, {"paragraph": 1, "quote": "순서가 중요합니다"}],
+        }
+        ask.return_value = response
+        self.assertEqual(generate_recording_explanation(linked), {
+            "text": response["explanation"], "paragraphs": [1, 4],
+        })
+        self.assertEqual(set(ask.call_args.args[1]), {"녹취"})
+        for invalid in ({"paragraph": 2, "quote": "접시를 쌓을 때"}, {"paragraph": 1, "quote": "접시를 쌓을 때"}):
+            with self.subTest(invalid=invalid):
+                response["evidence"] = [invalid]
+                self.assertIsNone(generate_recording_explanation(linked))
 
     def test_saved_pdf_preview_is_scoped_to_the_owner(self):
         user = db.authenticate("독자", "test-password", True)

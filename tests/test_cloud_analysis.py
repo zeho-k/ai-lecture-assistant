@@ -1,8 +1,13 @@
+import json
 import os
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
-from cloud_analysis import LECTURE_SUMMARY_VERSION, MATCHING_VERSION, match_next, read_pages, summarize_transcript_next
+from cloud_analysis import (
+    LECTURE_SUMMARY_VERSION, MATCHING_VERSION, advance, match_next, read_pages, rechunk_transcript, summarize_transcript_next,
+)
+from materials import TRANSCRIPT_CHUNK_LIMIT, extract_transcript
 
 
 class TranscriptMatchTests(unittest.TestCase):
@@ -28,6 +33,7 @@ class TranscriptMatchTests(unittest.TestCase):
         }
         match_next(conn, "job", preview)
         self.assertEqual(preview["matches"], [(1, 0.26), (None, 0.26), (None, 0.26)])
+        self.assertEqual(preview["match_reasons"], [None, "후보 밖 페이지", "교재 인용 불일치"])
         self.assertEqual(preview["generated"], {"2": {"summary": "preserve"}})
         self.assertEqual(preview["matching_version"], MATCHING_VERSION)
 
@@ -42,11 +48,86 @@ class TranscriptMatchTests(unittest.TestCase):
         match_next(conn, "job", preview)
         self.assertEqual(conn.execute.call_args.args[1], ("job", 7, 7))
         self.assertEqual(preview["matches"], [(None, None)] * 7)
+        self.assertEqual(preview["match_reasons"], ["후보 페이지 없음"] * 7)
         self.assertNotIn("match_progress", preview)
         ask.assert_not_called()
 
+    @patch("cloud_analysis.ask_model")
+    def test_previous_page_and_diagnostic_offsets_on_resume(self, ask):
+        conn = Mock()
+        conn.execute.return_value.fetchall.return_value = [
+            {"paragraph": n, "page": 1, "score": 0.25} for n in (2, 3)
+        ]
+        ask.return_value = {"matches": [
+            {"paragraph": 2, "page": None},
+            {"paragraph": 3, "page": 1, "page_quote": "alternate action", "transcript_quote": "없는 녹취"},
+        ]}
+        preview = {
+            "pages": ["An alternate action."], "paragraphs": ["첫 설명", "보충 설명", "마지막 설명"],
+            "match_progress": [(1, 0.26)], "generated": {},
+        }
+        match_next(conn, "job", preview)
+        self.assertEqual(ask.call_args.args[1]["직전 문단의 연결 페이지"], 1)
+        self.assertEqual(preview["match_reasons"], [None, "모델이 연결하지 않음", "녹취 인용 불일치"])
+
+
+class TranscriptSplitTests(unittest.TestCase):
+    def test_long_transcript_blocks_split_in_order_without_losing_words(self):
+        sentences = " ".join(f"{n}번째 설명입니다." for n in range(120))
+        words = " ".join(f"단어{n}" for n in range(400))
+        for original in (sentences, words):
+            with self.subTest(original=original[:15]):
+                chunks = extract_transcript(f"첫 문단\r\n\r\n{original}".encode())
+                self.assertEqual(chunks[0], "첫 문단")
+                self.assertGreater(len(chunks), 2)
+                self.assertTrue(all(len(chunk) <= TRANSCRIPT_CHUNK_LIMIT for chunk in chunks))
+                self.assertEqual(" ".join(chunks[1:]), original)
+
+    def test_rechunking_old_lecture_invalidates_only_its_derived_transcript_data(self):
+        conn = Mock()
+        original = "가" * (TRANSCRIPT_CHUNK_LIMIT + 1)
+        preview = {
+            "paragraphs": [original], "pages": ["교재"],
+            "previous_matches": [(1, 0.2)], "match_reasons": [None],
+            "generated": {"1": {"summary": "예전 요약"}}, "summary_version": LECTURE_SUMMARY_VERSION,
+        }
+        rechunk_transcript(conn, "job", preview)
+        self.assertEqual(preview, {
+            "paragraphs": [original[:-1], "가"], "pages": ["교재"], "generated": {},
+        })
+        conn.execute.assert_called_once_with("DELETE FROM chunks WHERE job=%s AND kind='transcript'", ("job",))
+        rechunk_transcript(conn, "job", preview)
+        conn.execute.assert_called_once()
+
 
 class LectureSummaryTests(unittest.TestCase):
+    @patch("cloud_analysis.enqueue")
+    @patch("cloud_analysis.generate_recording_explanation")
+    @patch("cloud_analysis.postgres_connection")
+    def test_completed_lecture_can_add_explanation_without_regenerating_other_content(self, connect, explain, enqueue):
+        conn = Mock()
+        connect.return_value = nullcontext(conn)
+        saved = {
+            "pages": ["스택\n후입선출"], "paragraphs": ["접시를 쌓는 것과 같습니다."], "matches": [(1, 0.3)],
+            "matching_version": MATCHING_VERSION, "summary_version": LECTURE_SUMMARY_VERSION,
+            "lecture_summary": "기존 전체 요약", "generated": {"1": {"summary": "기존 교재 요약"}},
+        }
+        conn.execute.side_effect = [
+            Mock(**{"fetchone.return_value": {"status": "done", "preview": None, "lecture": 8, "owner": 1}}),
+            Mock(**{"fetchone.return_value": {"payload": json.dumps(saved)}}),
+            Mock(),
+        ]
+        note = {"text": "접시를 쌓는 예로 설명합니다.", "paragraphs": [1]}
+        explain.return_value = note
+        advance("job", rematch=True)
+        explain.assert_called_once_with([(1, saved["paragraphs"][0])])
+        args = conn.execute.call_args.args[1]
+        self.assertEqual(args[0], "done")
+        self.assertEqual(args[1].obj["recorded_explanations"], {"1": note})
+        self.assertEqual(args[1].obj["lecture_summary"], saved["lecture_summary"])
+        self.assertEqual(args[1].obj["generated"], saved["generated"])
+        enqueue.assert_called_once_with("job")
+
     @patch("cloud_analysis.TRANSCRIPT_WINDOW", 8)
     @patch("cloud_analysis.ask_model")
     def test_transcript_summary_reads_original_order_including_unmatched_notes(self, ask):

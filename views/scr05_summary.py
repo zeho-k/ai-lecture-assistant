@@ -100,12 +100,20 @@ def summary():
             if not linked:
                 st.caption("이 슬라이드와 연결된 설명이 없습니다." if lecture["paragraphs"] else
                            "녹음 텍스트가 없어 교재 요약만 표시합니다.")
-            for idx,body in sorted(linked,key=lambda pair:lecture["matches"][pair[0]-1][1] or 0,reverse=True):
-                st.caption(f"녹음 문단 {idx}")
-                if EMPHASIS.search(body):
-                    st.warning("★ 강조 · "+body)
-                else:
-                    st.text(body)
+            else:
+                explanation = lecture.get("recorded_explanations", {}).get(str(page))
+                cited = set()
+                if explanation:
+                    st.write(explanation["text"])
+                    cited = set(explanation["paragraphs"])
+                with st.expander("녹취 원문 보기", expanded=not explanation):
+                    for idx, body in linked:
+                        suffix = " · 설명 근거" if idx in cited else ""
+                        st.caption(f"녹취 문단 {idx}{suffix}")
+                        if EMPHASIS.search(body):
+                            st.warning("★ 강조 · "+body)
+                        else:
+                            st.text(body)
     with st.expander("슬라이드에 없는 보충 설명"):
         extras = [(i,t) for i,(t,m) in enumerate(zip(lecture["paragraphs"],lecture["matches"]),1) if m[0] is None]
         if not extras:

@@ -40,4 +40,19 @@ jobs:
       - name: Deploy the web app
         run: |
           az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
-            --type zip --src-path "$RUNNER_TEMP/web.zip" --track-status true
+            --type zip --src-path "$RUNNER_TEMP/web.zip" --async false --track-status false
+
+      - name: Verify Streamlit is serving requests
+        timeout-minutes: 6
+        run: |
+          hostname=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --query defaultHostName --output tsv)
+          for attempt in {1..20}; do
+            if response=$(curl --fail --silent --show-error --max-time 8 "https://$hostname/_stcore/health") && [[ "$response" == "ok" ]]; then
+              echo "Streamlit is ready."
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "::error::Streamlit did not return a healthy response."
+          exit 1

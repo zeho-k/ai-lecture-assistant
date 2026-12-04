@@ -11,6 +11,10 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pypdf import PdfReader
 
 
+TRANSCRIPT_CHUNK_LIMIT = 600
+TRANSCRIPT_SENTENCE_BREAK = re.compile(r"(?<=[.!?。…])\s+|\n")
+
+
 def pack_materials(files):
     if len(files) == 1:
         return files[0]
@@ -97,10 +101,24 @@ def extract_transcript(data: bytes) -> list[str]:
     if "\x00" in text:
         raise ValueError("녹취를 UTF-8 텍스트 파일로 저장한 뒤 다시 올려 주세요.")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    paragraphs = [part.strip() for part in re.split(r"\n[ \t]*\n+", text) if part.strip()]
+    paragraphs = [chunk for part in re.split(r"\n[ \t]*\n+", text) for chunk in split_long_paragraph(part)]
     if not paragraphs:
         raise ValueError("녹취 파일에 텍스트가 없습니다.")
     return paragraphs
+
+
+def split_long_paragraph(paragraph):
+    paragraph = paragraph.strip()
+    while len(paragraph) > TRANSCRIPT_CHUNK_LIMIT:
+        window = paragraph[:TRANSCRIPT_CHUNK_LIMIT + 1]
+        boundary = max((match.start() for match in TRANSCRIPT_SENTENCE_BREAK.finditer(window)), default=0)
+        if not boundary:
+            boundary = max((i for i, char in enumerate(window) if char.isspace()), default=0)
+        boundary = boundary or TRANSCRIPT_CHUNK_LIMIT
+        yield paragraph[:boundary].rstrip()
+        paragraph = paragraph[boundary:].lstrip()
+    if paragraph:
+        yield paragraph
 
 
 _pdf_lock = Lock()

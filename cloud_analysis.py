@@ -9,13 +9,13 @@ from psycopg.types.json import Jsonb
 
 from cloud_jobs import enqueue, read_source, source_blob
 from library_db import postgres_connection
-from materials import collect_pages, extract_material, extract_transcript
-from study import ask_model, generate_unit, normalized, study_units
+from materials import TRANSCRIPT_CHUNK_LIMIT, collect_pages, extract_material, extract_transcript, split_long_paragraph
+from study import ask_model, contains_quote, generate_recording_explanation, generate_unit, study_units
 from matching_rules import transcript_for_matching
 
 
 MATCH_BATCH_SIZE = 6
-MATCHING_VERSION = 2
+MATCHING_VERSION = 3
 LECTURE_SUMMARY_VERSION = 2
 TRANSCRIPT_WINDOW = 12000
 
@@ -62,13 +62,6 @@ def embed_next(conn, job_id, preview):
     return len(pending) <= 4
 
 
-def contains_quote(quote, source):
-    if not isinstance(quote, str):
-        return False
-    text = normalized(quote)
-    return len(text) >= 4 and text in normalized(source)
-
-
 def match_next(conn, job_id, preview):
     progress = preview.setdefault("match_progress", [])
     start = len(progress) + 1
@@ -86,7 +79,7 @@ def match_next(conn, job_id, preview):
         ranked[row["paragraph"]][row["page"]] = row["score"]
 
     candidates = [
-        {"paragraph": number, "text": " ".join(body.split())[:1600], "pages": list(ranked[number])}
+        {"paragraph": number, "text": " ".join(body.split()), "pages": list(ranked[number])}
         for number, body in enumerate(paragraphs, start)
         if ranked[number]
     ]
@@ -100,10 +93,11 @@ def match_next(conn, job_id, preview):
             '녹취 문단마다 설명 대상과 구체적으로 같은 개념, 사례, 절차가 있는 후보 교재 페이지를 하나 선택하세요. '
             '교재와 녹취의 언어가 달라도 전문용어 번역과 음성 인식 오류를 문맥으로 판단하세요. '
             '강의 전체 주제만 같거나 후보를 구분할 근거가 부족하거나 교재에 없는 설명이면 page에 null을 넣으세요. '
+            '직전 문단의 연결 위치와 문단 순서는 여러 후보의 근거가 비슷할 때 참고하세요. 강의가 앞뒤 페이지를 오갈 수 있습니다. '
             'page는 해당 녹취의 pages 목록에서만 선택하세요. 선택한 경우 교재와 녹취에서 서로 연결을 뒷받침하는 '
             '구체적인 원문 구절을 각각 그대로 인용하세요. 후보를 받는 모든 문단에 대해 JSON '
             '{"matches":[{"paragraph":1,"page":2,"page_quote":"교재 인용","transcript_quote":"녹취 인용"}]} 형식으로 답하세요.',
-            {"녹취": candidates, "교재": excerpts},
+            {"녹취": candidates, "교재": excerpts, "직전 문단의 연결 페이지": progress[-1][0] if progress else None},
         )
         entries = result.get("matches")
         if not isinstance(entries, list) or any(
@@ -114,13 +108,29 @@ def match_next(conn, job_id, preview):
         if len(classified) != len(entries) or classified.keys() != {c["paragraph"] for c in candidates}:
             raise ValueError("녹취 연결 응답의 문단 번호를 확인할 수 없습니다.")
 
+    if "match_reasons" not in preview:
+        preview["match_reasons"] = [
+            None if page is not None else "미매칭 사유 미기록" for page, _ in progress
+        ]
+    reasons = preview["match_reasons"]
     for number, body in enumerate(paragraphs, start):
         entry = classified.get(number, {})
         page = entry.get("page")
         scores = ranked[number]
-        if (type(page) is int and page in scores
-                and contains_quote(entry.get("page_quote"), excerpts[page])
-                and contains_quote(entry.get("transcript_quote"), body)):
+        if not scores:
+            reason = "후보 페이지 없음"
+        elif page is None:
+            reason = "모델이 연결하지 않음"
+        elif type(page) is not int or page not in scores:
+            reason = "후보 밖 페이지"
+        elif not contains_quote(entry.get("page_quote"), excerpts[page]):
+            reason = "교재 인용 불일치"
+        elif not contains_quote(entry.get("transcript_quote"), body):
+            reason = "녹취 인용 불일치"
+        else:
+            reason = None
+        reasons.append(reason)
+        if reason is None:
             progress.append((page, scores[page]))
         else:
             progress.append((None, next(iter(scores.values()), None)))
@@ -131,6 +141,8 @@ def match_next(conn, job_id, preview):
             if old[0] != new[0]:
                 for page in (old[0], new[0]):
                     preview["generated"].pop(str(page), None)
+                    if "recorded_explanations" in preview:
+                        preview["recorded_explanations"].pop(str(page), None)
         preview["matches"] = preview.pop("match_progress")
         preview["matching_version"] = MATCHING_VERSION
 
@@ -205,6 +217,19 @@ def summarize_transcript_next(preview):
         preview["summary_version"] = LECTURE_SUMMARY_VERSION
 
 
+def rechunk_transcript(conn, job_id, preview):
+    paragraphs = preview["paragraphs"]
+    if not any(len(paragraph) > TRANSCRIPT_CHUNK_LIMIT for paragraph in paragraphs):
+        return
+    preview["paragraphs"] = [chunk for paragraph in paragraphs for chunk in split_long_paragraph(paragraph)]
+    # References use paragraph numbers, so split text requires new derived results.
+    for key in ("matches", "previous_matches", "match_progress", "match_reasons", "matching_version",
+                "summary_progress", "lecture_summary", "summary_version", "recorded_explanations"):
+        preview.pop(key, None)
+    preview["generated"] = {}
+    conn.execute("DELETE FROM chunks WHERE job=%s AND kind='transcript'", (job_id,))
+
+
 def advance(job_id, *, rematch=False):
     with postgres_connection() as conn:
         job = conn.execute("SELECT * FROM analysis_jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
@@ -223,9 +248,12 @@ def advance(job_id, *, rematch=False):
                 return
             if preview.get("matching_version") != MATCHING_VERSION:
                 preview["previous_matches"] = preview.pop("matches")
+                preview.pop("match_reasons", None)
                 preview.pop("summary_version", None)
-            elif preview.get("summary_version") == LECTURE_SUMMARY_VERSION:
+            elif preview.get("summary_version") == LECTURE_SUMMARY_VERSION and "recorded_explanations" in preview:
                 return
+        if preview is not None:
+            rechunk_transcript(conn, job_id, preview)
         if preview is None:
             preview = {field: job[field] for field in ("course", "session", "material", "transcript")}
             from materials import render_page
@@ -250,9 +278,13 @@ def advance(job_id, *, rematch=False):
             summarize_transcript_next(preview)
         else:
             units = study_units(preview)
+            recorded = preview.setdefault("recorded_explanations", {})
             unit = next((u for u in units if str(u["page"]) not in preview["generated"]), None)
+            recorded_unit = next((u for u in units if u["linked"] and str(u["page"]) not in recorded), None)
             if unit:
                 preview["generated"][str(unit["page"])] = generate_unit(preview, unit)
+            elif recorded_unit:
+                recorded[str(recorded_unit["page"])] = generate_recording_explanation(recorded_unit["linked"])
             else:
                 if not preview["paragraphs"]:
                     outline = [{"페이지": p, "요약": item["summary"]} for p, item in preview["generated"].items()]
