@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from cloud_analysis import MATCHING_VERSION, match_next, read_pages
+from cloud_analysis import LECTURE_SUMMARY_VERSION, MATCHING_VERSION, match_next, read_pages, summarize_transcript_next
 
 
 class TranscriptMatchTests(unittest.TestCase):
@@ -44,6 +44,34 @@ class TranscriptMatchTests(unittest.TestCase):
         self.assertEqual(preview["matches"], [(None, None)] * 7)
         self.assertNotIn("match_progress", preview)
         ask.assert_not_called()
+
+
+class LectureSummaryTests(unittest.TestCase):
+    @patch("cloud_analysis.TRANSCRIPT_WINDOW", 8)
+    @patch("cloud_analysis.ask_model")
+    def test_transcript_summary_reads_original_order_including_unmatched_notes(self, ask):
+        ask.side_effect = [{"summary": "앞부분 노트"}, {"summary": "완성된 강의 노트"}]
+        preview = {
+            "pages": ["교재 첫 쪽", "교재 둘째 쪽"],
+            "paragraphs": ["앞부분", "교재 없는 예시", "시험 강조"],
+            "matches": [(2, 0.2), (None, 0.1), (1, 0.3)],
+        }
+        summarize_transcript_next(preview)
+        self.assertIn("summary_progress", preview)
+        self.assertNotIn("lecture_summary", preview)
+        summarize_transcript_next(preview)
+
+        first, second = [call.args[1] for call in ask.call_args_list]
+        self.assertEqual(second["이전 노트"], "앞부분 노트")
+        self.assertEqual(first["관련 교재 발췌"], {2: "교재 둘째 쪽"})
+        self.assertEqual(second["관련 교재 발췌"], {1: "교재 첫 쪽"})
+        excerpts = first["다음 녹취"] + second["다음 녹취"]
+        self.assertEqual([item["문단"] for item in excerpts], [1, 2, 2, 3])
+        self.assertIsNone(excerpts[1]["관련 교재 위치"])
+        self.assertEqual("".join(item["녹취"] for item in excerpts), "".join(preview["paragraphs"]))
+        self.assertEqual(preview["lecture_summary"], "완성된 강의 노트")
+        self.assertEqual(preview["summary_version"], LECTURE_SUMMARY_VERSION)
+        self.assertNotIn("summary_progress", preview)
 
 
 class ScanTests(unittest.TestCase):

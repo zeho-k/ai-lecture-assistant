@@ -16,6 +16,8 @@ from matching_rules import transcript_for_matching
 
 MATCH_BATCH_SIZE = 6
 MATCHING_VERSION = 2
+LECTURE_SUMMARY_VERSION = 2
+TRANSCRIPT_WINDOW = 12000
 
 
 def embedding(text):
@@ -163,6 +165,46 @@ def read_pages(filename, raw):
     raise ValueError("스캔 PDF의 문자 인식이 완료되지 않았습니다.")
 
 
+def summarize_transcript_next(preview):
+    """Read the next part of the recording in its original order."""
+    progress = preview.get("summary_progress", {})
+    index, offset = progress.get("cursor", (0, 0))
+    paragraphs = preview["paragraphs"]
+    excerpts, pages = [], {}
+    remaining = TRANSCRIPT_WINDOW
+    while index < len(paragraphs) and remaining:
+        paragraph = paragraphs[index]
+        text = paragraph[offset:offset + remaining]
+        page = preview["matches"][index][0]
+        excerpts.append({"문단": index + 1, "녹취": text, "관련 교재 위치": page})
+        if page is not None and len(pages) < 8:
+            pages[page] = preview["pages"][page - 1][:600]
+        remaining -= len(text)
+        offset += len(text)
+        if offset == len(paragraph):
+            index += 1
+            offset = 0
+
+    result = ask_model(
+        '녹취를 시간순으로 읽어 강의 노트를 작성하세요. 이전 노트가 있으면 다음 녹취를 맥락에 맞게 이어 정리하세요. '
+        '교수의 설명 순서를 따라 개념의 관계, 예시, 질문, 보충 설명, 시험 관련 강조를 보존하세요. '
+        '관련 교재는 용어를 확인하는 데 사용하세요. 녹취가 설명하지 않은 교재 내용을 교수 발언으로 적지 마세요. '
+        '관련 교재 위치가 없는 녹취도 강의 내용이면 포함하세요. '
+        '근거는 입력에 있는 번호만 사용해 (녹취 문단 n)과 해당하는 경우 (교재 n쪽)으로 표시하세요. '
+        '주제별 소제목을 사용하고 중복을 줄여 6,000자 이내의 한국어 JSON {"summary":"강의 노트"}를 반환하세요.',
+        {"이전 노트": progress.get("draft", ""), "다음 녹취": excerpts, "관련 교재 발췌": pages},
+    )
+    summary = result.get("summary")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 8000:
+        raise ValueError("전체 강의 노트의 형식을 확인할 수 없습니다.")
+    if index < len(paragraphs):
+        preview["summary_progress"] = {"cursor": [index, offset], "draft": summary}
+    else:
+        preview.pop("summary_progress", None)
+        preview["lecture_summary"] = summary
+        preview["summary_version"] = LECTURE_SUMMARY_VERSION
+
+
 def advance(job_id, *, rematch=False):
     with postgres_connection() as conn:
         job = conn.execute("SELECT * FROM analysis_jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
@@ -177,9 +219,13 @@ def advance(job_id, *, rematch=False):
             if not saved:
                 return
             preview = json.loads(saved["payload"])
-            if not preview["paragraphs"] or preview.get("matching_version") == MATCHING_VERSION:
+            if not preview["paragraphs"]:
                 return
-            preview["previous_matches"] = preview.pop("matches")
+            if preview.get("matching_version") != MATCHING_VERSION:
+                preview["previous_matches"] = preview.pop("matches")
+                preview.pop("summary_version", None)
+            elif preview.get("summary_version") == LECTURE_SUMMARY_VERSION:
+                return
         if preview is None:
             preview = {field: job[field] for field in ("course", "session", "material", "transcript")}
             from materials import render_page
@@ -200,26 +246,28 @@ def advance(job_id, *, rematch=False):
         elif "matches" not in preview:
             if "match_progress" in preview or embed_next(conn, job_id, preview):
                 match_next(conn, job_id, preview)
+        elif preview["paragraphs"] and preview.get("summary_version") != LECTURE_SUMMARY_VERSION:
+            summarize_transcript_next(preview)
         else:
             units = study_units(preview)
             unit = next((u for u in units if str(u["page"]) not in preview["generated"]), None)
             if unit:
                 preview["generated"][str(unit["page"])] = generate_unit(preview, unit)
             else:
-                outline = [{"페이지": p, "요약": item["summary"]} for p, item in preview["generated"].items()]
-                result = ask_model('페이지별 요약과 보충 설명을 종합해 전체 강의를 한국어로 요약하세요. '
-                                   '각 주장에 (교재 n쪽) 또는 (녹취 문단 n)을 붙이고 JSON {"summary":"..."}로 답하세요.',
-                                   {"페이지별 요약": outline, "보충 설명": [(i, body) for i, (body, match) in
-                                    enumerate(zip(preview["paragraphs"], preview["matches"]), 1) if match[0] is None]})
-                if not isinstance(result.get("summary"), str) or not result["summary"].strip():
-                    raise ValueError("전체 강의 요약이 비어 있습니다.")
-                preview["lecture_summary"] = result["summary"]
+                if not preview["paragraphs"]:
+                    outline = [{"페이지": p, "요약": item["summary"]} for p, item in preview["generated"].items()]
+                    result = ask_model('페이지별 요약을 종합해 전체 강의를 한국어로 요약하세요. '
+                                       '각 주장에 (교재 n쪽)을 붙이고 JSON {"summary":"..."}로 답하세요.',
+                                       {"페이지별 요약": outline})
+                    if not isinstance(result.get("summary"), str) or not result["summary"].strip():
+                        raise ValueError("전체 강의 요약이 비어 있습니다.")
+                    preview["lecture_summary"] = result["summary"]
                 lecture = conn.execute("INSERT INTO lectures(owner,fingerprint,course,session,payload) "
                                        "VALUES(%s,%s,%s,%s,%s) ON CONFLICT(owner,fingerprint) "
                                        "DO UPDATE SET payload=excluded.payload RETURNING id",
                                        (job["owner"], str(job_id), job["course"], job["session"],
                                         json.dumps(preview, ensure_ascii=False))).fetchone()
-                conn.execute("UPDATE analysis_jobs SET status='done', lecture=%s, preview=NULL WHERE id=%s",
+                conn.execute("UPDATE analysis_jobs SET status='done', lecture=%s, preview=NULL, error_message=NULL WHERE id=%s",
                              (lecture["id"], job_id))
                 from workspace_db import set_details
                 from library_db import PostgresQueries
