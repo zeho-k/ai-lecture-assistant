@@ -1,11 +1,10 @@
 from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
-import library_db as db
-import workspace_db as records
-from navigation import go, user
-from views.scr03_course import course
-from study_ui import practice_link
+from storage import library_db as db
+from storage import workspace_db as records
+from views.navigation import go, user
+from views.study_ui import practice_link
 
 
 def dashboard():

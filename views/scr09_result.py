@@ -1,7 +1,7 @@
 import streamlit as st
-import workspace_db as records
-from navigation import go, link, open_lecture, user
-from study_ui import active_quiz, evaluate, evidence, KINDS
+from storage import workspace_db as records
+from views.navigation import go, link, open_lecture, user
+from views.study_ui import active_quiz, evaluate, evidence, KINDS
 
 
 def results():

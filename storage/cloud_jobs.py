@@ -8,7 +8,7 @@ from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient
 from azure.storage.queue import QueueClient, TextBase64EncodePolicy
 
-from library_db import postgres_connection
+from storage.library_db import postgres_connection
 
 
 def source_blob(job_id, kind):

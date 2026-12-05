@@ -5,11 +5,11 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
-import library_db as db
-import workspace_db as records
-from materials import collect_pages, collect_transcript, extract_material
-from matching import LectureMatcher
-from study import ai_configured, generate_unit, study_units
+from storage import library_db as db
+from storage import workspace_db as records
+from analysis.materials import collect_pages, collect_transcript, extract_material
+from analysis.matching import LectureMatcher
+from analysis.study import ai_configured, generate_unit, study_units
 
 _pool = ThreadPoolExecutor(max_workers=1)
 

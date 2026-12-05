@@ -4,15 +4,15 @@ import unittest
 from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
-from cloud_analysis import (
+from analysis.cloud_analysis import (
     LECTURE_SUMMARY_VERSION, MATCHING_VERSION, advance, match_next, read_pages, rechunk_transcript, summarize_transcript_next,
 )
-from materials import TRANSCRIPT_CHUNK_LIMIT, collect_transcript, extract_transcript, pack_transcripts
-from study import study_units
+from analysis.materials import TRANSCRIPT_CHUNK_LIMIT, collect_transcript, extract_transcript, pack_transcripts
+from analysis.study import study_units
 
 
 class TranscriptMatchTests(unittest.TestCase):
-    @patch("cloud_analysis.ask_model")
+    @patch("analysis.cloud_analysis.ask_model")
     def test_low_score_bilingual_match_requires_quotes_and_listed_page(self, ask):
         conn = Mock()
         conn.execute.return_value.fetchall.return_value = [
@@ -38,7 +38,7 @@ class TranscriptMatchTests(unittest.TestCase):
         self.assertEqual(preview["generated"], {"2": {"summary": "preserve"}})
         self.assertEqual(preview["matching_version"], MATCHING_VERSION)
 
-    @patch("cloud_analysis.ask_model")
+    @patch("analysis.cloud_analysis.ask_model")
     def test_matching_resumes_at_next_batch_and_preserves_unmatched_paragraphs(self, ask):
         conn = Mock()
         conn.execute.return_value.fetchall.return_value = []
@@ -53,7 +53,7 @@ class TranscriptMatchTests(unittest.TestCase):
         self.assertNotIn("match_progress", preview)
         ask.assert_not_called()
 
-    @patch("cloud_analysis.ask_model")
+    @patch("analysis.cloud_analysis.ask_model")
     def test_previous_page_and_diagnostic_offsets_on_resume(self, ask):
         conn = Mock()
         conn.execute.return_value.fetchall.return_value = [
@@ -71,7 +71,7 @@ class TranscriptMatchTests(unittest.TestCase):
         self.assertEqual(ask.call_args.args[1]["직전 문단의 연결 페이지"], 1)
         self.assertEqual(preview["match_reasons"], [None, "모델이 연결하지 않음", "녹취 인용 불일치"])
 
-    @patch("cloud_analysis.ask_model")
+    @patch("analysis.cloud_analysis.ask_model")
     def test_new_recording_can_return_to_an_earlier_page(self, ask):
         name, raw = pack_transcripts([
             ("1.txt", "큐는 선입선출입니다.".encode()),
@@ -131,9 +131,9 @@ class TranscriptSplitTests(unittest.TestCase):
 
 
 class LectureSummaryTests(unittest.TestCase):
-    @patch("cloud_analysis.enqueue")
-    @patch("cloud_analysis.generate_recording_explanation")
-    @patch("cloud_analysis.postgres_connection")
+    @patch("analysis.cloud_analysis.enqueue")
+    @patch("analysis.cloud_analysis.generate_recording_explanation")
+    @patch("analysis.cloud_analysis.postgres_connection")
     def test_completed_lecture_can_add_explanation_without_regenerating_other_content(self, connect, explain, enqueue):
         conn = Mock()
         connect.return_value = nullcontext(conn)
@@ -158,8 +158,8 @@ class LectureSummaryTests(unittest.TestCase):
         self.assertEqual(args[1].obj["generated"], saved["generated"])
         enqueue.assert_called_once_with("job")
 
-    @patch("cloud_analysis.TRANSCRIPT_WINDOW", 8)
-    @patch("cloud_analysis.ask_model")
+    @patch("analysis.cloud_analysis.TRANSCRIPT_WINDOW", 8)
+    @patch("analysis.cloud_analysis.ask_model")
     def test_transcript_summary_reads_original_order_including_unmatched_notes(self, ask):
         ask.side_effect = [{"summary": "앞부분 노트"}, {"summary": "완성된 강의 노트"}]
         preview = {
@@ -190,10 +190,10 @@ class LectureSummaryTests(unittest.TestCase):
 class ScanTests(unittest.TestCase):
     @patch.dict(os.environ, {"DOCUMENT_INTELLIGENCE_ENDPOINT": "https://ocr.example",
                              "DOCUMENT_INTELLIGENCE_KEY": "test"})
-    @patch("cloud_analysis.time.sleep")
-    @patch("cloud_analysis.requests.get")
-    @patch("cloud_analysis.requests.post")
-    @patch("cloud_analysis.extract_material")
+    @patch("analysis.cloud_analysis.time.sleep")
+    @patch("analysis.cloud_analysis.requests.get")
+    @patch("analysis.cloud_analysis.requests.post")
+    @patch("analysis.cloud_analysis.extract_material")
     def test_only_empty_pdf_pages_are_sent_for_recognition(self, extract, post, get, sleep):
         extract.return_value = ["교재 1쪽", "", "교재 3쪽"]
         post.return_value.headers = {"Operation-Location": "https://ocr.example/result/1"}

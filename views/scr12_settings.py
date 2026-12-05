@@ -1,7 +1,7 @@
 import streamlit as st
-import workspace_db as records
-from navigation import logout, user
-from study_ui import confirm_delete
+from storage import workspace_db as records
+from views.navigation import logout, user
+from views.study_ui import confirm_delete
 
 
 def settings():

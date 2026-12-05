@@ -3,10 +3,10 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
-from matching_rules import select_match, transcript_for_matching
+from analysis.matching_rules import select_match, transcript_for_matching
 
 
-MODEL_DIR = Path(__file__).parent / "models" / "minilm"
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "minilm"
 
 
 class LectureMatcher:

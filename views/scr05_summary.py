@@ -2,9 +2,9 @@ from io import BytesIO
 from zipfile import ZipFile
 import streamlit as st
 import pypdfium2 as pdfium
-from navigation import current, go, link
-from materials import MATERIAL_BUNDLE_NAME, render_page
-from study import EMPHASIS, study_units
+from views.navigation import current, go, link
+from analysis.materials import MATERIAL_BUNDLE_NAME, render_page
+from analysis.study import EMPHASIS, study_units
 
 
 def source_ref(lecture,page):
@@ -17,7 +17,7 @@ def source_ref(lecture,page):
 def original(lecture,page):
     name, n, i = source_ref(lecture,page)
     if lecture.get("job_id") and "refs" in lecture:
-        from cloud_jobs import read_source
+        from storage.cloud_jobs import read_source
         from azure.core.exceptions import AzureError
         try:
             return read_source(lecture["job_id"],f"pages/{page}.png")

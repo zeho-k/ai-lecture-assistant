@@ -7,11 +7,11 @@ import time
 from urllib.parse import urlsplit
 from psycopg.types.json import Jsonb
 
-from cloud_jobs import enqueue, read_source, source_blob
-from library_db import postgres_connection
-from materials import TRANSCRIPT_CHUNK_LIMIT, collect_pages, collect_transcript, extract_material, split_long_paragraph
-from study import ask_model, contains_quote, generate_recording_explanation, generate_unit, study_units
-from matching_rules import transcript_for_matching
+from storage.cloud_jobs import enqueue, read_source, source_blob
+from storage.library_db import postgres_connection
+from analysis.materials import TRANSCRIPT_CHUNK_LIMIT, collect_pages, collect_transcript, extract_material, split_long_paragraph
+from analysis.study import ask_model, contains_quote, generate_recording_explanation, generate_unit, study_units
+from analysis.matching_rules import transcript_for_matching
 
 
 MATCH_BATCH_SIZE = 6
@@ -278,7 +278,7 @@ def advance(job_id, *, rematch=False):
             rechunk_transcript(conn, job_id, preview)
         if preview is None:
             preview = {field: job[field] for field in ("course", "session", "material", "transcript")}
-            from materials import render_page
+            from analysis.materials import render_page
             import pypdfium2 as pdfium
             def save_image(content, number, index):
                 try:
@@ -323,8 +323,8 @@ def advance(job_id, *, rematch=False):
                                         json.dumps(preview, ensure_ascii=False))).fetchone()
                 conn.execute("UPDATE analysis_jobs SET status='done', lecture=%s, preview=NULL, error_message=NULL WHERE id=%s",
                              (lecture["id"], job_id))
-                from workspace_db import set_details
-                from library_db import PostgresQueries
+                from storage.workspace_db import set_details
+                from storage.library_db import PostgresQueries
                 set_details(PostgresQueries(conn), lecture["id"], preview)
                 return
         status = "done" if job["status"] == "done" else "working"

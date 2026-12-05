@@ -4,7 +4,7 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
-import library_db as db
+from storage import library_db as db
 
 DAILY_LIMIT = 10
 
@@ -60,7 +60,7 @@ def change_password(user, old, new):
 
 def remove_data(user, course=None, *, account=False):
     if db.postgres_enabled():
-        from cloud_jobs import pending_jobs, delete_cloud_lecture
+        from storage.cloud_jobs import pending_jobs, delete_cloud_lecture
         for job in pending_jobs(user):
             if course is None or job["course"] == course:
                 try:

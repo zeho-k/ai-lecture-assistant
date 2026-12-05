@@ -1,6 +1,6 @@
 import streamlit as st
-import library_db as db
-from navigation import go
+from storage import library_db as db
+from views.navigation import go
 
 
 def login():

@@ -1,8 +1,8 @@
 import streamlit as st
-import library_db as db
-import workspace_db as records
-from navigation import go, logout, open_lecture, user
-from study import grade
+from storage import library_db as db
+from storage import workspace_db as records
+from views.navigation import go, logout, open_lecture, user
+from analysis.study import grade
 
 
 KINDS = ["객관식","단답형","서술형"]
@@ -20,7 +20,7 @@ def evaluate(q, answer):
     if not answer or not answer.strip():
         return {"score":0.,"feedback":"미응답으로 제출했습니다."}
     try:
-        from local_jobs import matcher
+        from analysis.local_jobs import matcher
         score,feedback = grade(q,answer,matcher)
         return {"score":score,"feedback":feedback}
     except (ValueError,FileNotFoundError):
@@ -64,10 +64,10 @@ def confirm_delete(kind, identity=None, label=""):
                 records.remove_data(user())
             elif kind=="작업":
                 if db.postgres_enabled():
-                    from cloud_jobs import delete_cloud_lecture
+                    from storage.cloud_jobs import delete_cloud_lecture
                     delete_cloud_lecture(user(),job_id=identity)
                 else:
-                    from local_jobs import delete_job
+                    from analysis.local_jobs import delete_job
                     delete_job(user(),identity)
             else:
                 db.delete_lecture(user(),identity)

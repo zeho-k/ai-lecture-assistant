@@ -4,33 +4,45 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import library_db as db
-from study import generate_recording_explanation, generate_unit, grade, local_questions, study_units
+from analysis.study import generate_recording_explanation, generate_unit, grade, local_questions, study_units
+from storage import library_db as db
+from storage import workspace_db as records
 
 
 class StudyFlowTests(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, {"LECTURE_DB_PATH": str(Path(folder) / "test.sqlite3")}))
+        self.enterContext(patch.dict(os.environ, {
+            "LECTURE_DATABASE_URL": "",
+            "LECTURE_DB_PATH": str(Path(folder) / "test.sqlite3"),
+        }))
         self.lecture = {
             "course": "자료구조", "session": "1주차", "material": "자료.pdf", "transcript": "강의.txt",
             "pages": ["스택\n나중에 넣은 항목을 먼저 꺼냅니다.", "큐\n먼저 넣은 항목을 먼저 꺼냅니다."],
             "paragraphs": ["스택의 순서가 중요합니다."], "matches": [(1, 0.9)]
         }
 
-    def test_account_scope_and_retry(self):
+    def store_lecture(self, user, **extra):
+        with db.database() as conn:
+            return db.persist_lecture(conn, user, self.lecture | extra, fingerprint="test-lecture")
+
+    def test_account_scope_and_quiz_submission(self):
         owner = db.authenticate("학생A", "local-demo-A", True)
         other = db.authenticate("학생B", "local-demo-B", True)
-        lecture_id = db.save_lecture(owner, self.lecture)
-        self.assertEqual(lecture_id, db.save_lecture(owner, self.lecture))
+        lecture_id = self.store_lecture(owner)
+        self.assertEqual(lecture_id, self.store_lecture(owner))
         self.assertIsNone(db.load_lecture(other, lecture_id))
         units = study_units(self.lecture)
-        question = local_questions(units[0], units)[0]
+        question = local_questions(units[0], units)[0] | {"lecture": lecture_id}
         with self.assertRaises(ValueError):
-            db.record_attempt(other, lecture_id, question, "큐", 0, "오답")
-        for answer in ["큐", "스택"]:
+            records.new_quiz(other, [question])
+        run = records.new_quiz(owner, [question, question])
+        body, _ = records.quiz_run(owner, run)
+        for index, answer in enumerate(["큐", "스택"]):
             score, feedback = grade(question, answer, None)
-            db.record_attempt(owner, lecture_id, question, answer, score, feedback)
+            body["answers"][str(index)] = answer
+            body["results"].append({"score": score, "feedback": feedback})
+        records.finish(owner, run, body)
         self.assertEqual([r["score"] for r in db.history(owner)], [1, 0])
         self.assertEqual(db.history(other), [])
 
@@ -40,7 +52,7 @@ class StudyFlowTests(unittest.TestCase):
         questions[0]["options"] = ["스택", "큐", "트리", "그래프"]
         response = {"summary": "스택을 복습합니다.", "questions": questions,
                     "keywords": [{"term":"스택", "definition":"후입선출 자료구조", "importance":"높음"}]}
-        with patch("study.ask_model", return_value=response):
+        with patch("analysis.study.ask_model", return_value=response):
             questions[0]["source"] = self.lecture["paragraphs"][0]
             result = generate_unit(self.lecture, unit)
             self.assertEqual(result["keywords"][0]["mentions"], 1)
@@ -49,7 +61,7 @@ class StudyFlowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 generate_unit(self.lecture, unit)
 
-    @patch("study.ask_model")
+    @patch("analysis.study.ask_model")
     def test_recording_explanation_uses_only_verified_linked_transcript_quotes(self, ask):
         linked = [(1, "스택의 순서가 중요합니다."), (4, "접시를 쌓을 때와 같은 방식입니다.")]
         response = {
@@ -69,10 +81,10 @@ class StudyFlowTests(unittest.TestCase):
     def test_saved_pdf_preview_is_scoped_to_the_owner(self):
         user = db.authenticate("독자", "test-password", True)
         other = db.authenticate("다른독자", "test-password", True)
-        lecture_id = db.save_lecture(user, self.lecture)
+        lecture_id = self.store_lecture(user)
         self.assertNotIn("pdf_bytes", db.load_lecture(user, lecture_id))
         raw = (Path(__file__).resolve().parents[1] / "examples" / "storage.pdf").read_bytes()
-        self.assertEqual(lecture_id, db.save_lecture(user, self.lecture | {"pdf_bytes": raw}))
+        self.assertEqual(lecture_id, self.store_lecture(user, pdf_bytes=raw))
         self.assertEqual(db.load_lecture(user, lecture_id)["pdf_bytes"], raw)
         self.assertIsNone(db.load_lecture(other, lecture_id))
         db.delete_lecture(other, lecture_id)

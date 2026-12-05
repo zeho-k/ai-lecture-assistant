@@ -40,6 +40,17 @@ Azure에서는 임베딩과 pgvector로 녹취 문단당 후보 페이지를 최
 
 [원본 모델 설명](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) · [사용한 ONNX 모델](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/tree/2c4055b12046f11709e9df2c122e59ffbdc2f900)
 
+## 소스 코드 구성
+
+| 경로 | 역할 |
+|---|---|
+| `app.py`, `function_app.py` | Streamlit 웹 앱과 Azure Functions의 실행 진입점 |
+| `views/` | 화면, 화면 이동, 공통 UI와 스타일 |
+| `analysis/` | 교재·녹취 추출, 매칭, 분석 작업과 요약·문제 생성 |
+| `storage/` | 계정, 강의 자료와 학습 기록의 DB 저장, Azure Blob과 큐 연결 |
+| `deploy/`, `.github/workflows/` | DB 초기화 SQL과 GitHub Actions 배포 설정 |
+| `tests/`, `examples/` | 자동 테스트와 예시 자료 |
+
 ## 로컬 실행
 
 Python 3.13을 사용합니다. 저장소 폴더에서 운영체제에 맞는 명령을 실행합니다.

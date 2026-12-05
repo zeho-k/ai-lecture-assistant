@@ -1,9 +1,8 @@
 import streamlit as st
-import library_db as db
-import workspace_db as records
-from navigation import go, link, user
-from study_ui import confirm_delete
-from navigation import active_jobs
+from storage import library_db as db
+from storage import workspace_db as records
+from views.navigation import active_jobs, go, link, user
+from views.study_ui import confirm_delete
 
 
 @st.dialog("과목 추가")

@@ -1,9 +1,8 @@
 import streamlit as st
-import library_db as db
-import workspace_db as records
-from navigation import go, link, open_lecture, user
-from study_ui import confirm_delete
-from navigation import active_jobs
+from storage import library_db as db
+from storage import workspace_db as records
+from views.navigation import active_jobs, go, link, open_lecture, user
+from views.study_ui import confirm_delete
 
 
 def course():
@@ -46,9 +45,9 @@ def course():
                         open_lecture(item["id"],"setup")
                     if status=="failed" and st.button("재처리",key="r"+identity):
                         if db.postgres_enabled():
-                            from cloud_jobs import retry
+                            from storage.cloud_jobs import retry
                         else:
-                            from local_jobs import retry
+                            from analysis.local_jobs import retry
                         retry(user(),item["id"])
                         go("course")
                     if st.button("삭제",key="d"+identity):

@@ -1,6 +1,6 @@
 import streamlit as st
-from navigation import current, go, link
-from study import EMPHASIS, keyword_rows
+from views.navigation import current, go, link
+from analysis.study import EMPHASIS, keyword_rows
 
 
 def keywords():

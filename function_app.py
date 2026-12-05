@@ -2,8 +2,8 @@ from uuid import UUID
 
 import azure.functions as func
 
-from cloud_analysis import advance
-from library_db import postgres_connection
+from analysis.cloud_analysis import advance
+from storage.library_db import postgres_connection
 
 app = func.FunctionApp()
 

@@ -1,9 +1,9 @@
 import random
 import streamlit as st
-import workspace_db as records
-from navigation import current, go, link, user
-from study import ai_configured, ask_model, local_questions, study_units, keyword_rows
-from study_ui import KINDS
+from storage import workspace_db as records
+from views.navigation import current, go, link, user
+from analysis.study import ai_configured, ask_model, local_questions, study_units, keyword_rows
+from views.study_ui import KINDS
 
 
 def make_questions(lecture, units, kinds, count, terms):

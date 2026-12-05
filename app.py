@@ -1,6 +1,6 @@
 from pathlib import Path
 import streamlit as st
-from navigation import go, logout
+from views.navigation import go, logout
 from views.scr01_login import login
 from views.scr02_home import home
 from views.scr03_course import course
@@ -21,7 +21,7 @@ ROOT = Path(__file__).parent
 
 def main():
     st.set_page_config(page_title=TITLE,layout="wide")
-    st.html(ROOT/"workspace.css")
+    st.html(ROOT / "views" / "workspace.css")
     mapping = {"home":(home,"홈"),"course":(course,"과목 상세"),"upload":(upload,"자료 업로드"),
                "summary":(summary,"회차 요약"),"keywords":(keywords,"키워드·강조"),"setup":(setup,"문제 생성 설정"),
                "solve":(solve,"문제 풀이"),"result":(results,"채점 결과"),"wrong":(wrong_notes,"오답 노트"),

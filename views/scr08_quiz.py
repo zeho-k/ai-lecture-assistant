@@ -1,7 +1,7 @@
 import streamlit as st
-import workspace_db as records
-from navigation import go, user
-from study_ui import active_quiz, evaluate
+from storage import workspace_db as records
+from views.navigation import go, user
+from views.study_ui import active_quiz, evaluate
 
 
 def submit_quiz(run,body):

@@ -1,6 +1,6 @@
 import streamlit as st
 
-import library_db as db
+from storage import library_db as db
 
 
 def go(screen, **context):
@@ -40,7 +40,7 @@ def current():
 
 def active_jobs():
     if db.postgres_enabled():
-        from cloud_jobs import pending_jobs
+        from storage.cloud_jobs import pending_jobs
         return pending_jobs(user())
-    from local_jobs import pending_jobs
+    from analysis.local_jobs import pending_jobs
     return pending_jobs(user())

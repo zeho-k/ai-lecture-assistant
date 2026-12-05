@@ -1,8 +1,8 @@
 import streamlit as st
-import library_db as db
-import workspace_db as records
-from materials import collect_transcript, pack_materials, pack_transcripts
-from navigation import go, link, user
+from storage import library_db as db
+from storage import workspace_db as records
+from analysis.materials import collect_transcript, pack_materials, pack_transcripts
+from views.navigation import go, link, user
 
 
 def upload():
@@ -37,9 +37,9 @@ def upload():
         transcript_name, transcript = pack_transcripts([(note.name, note.getvalue()) for note in notes])
         collect_transcript(transcript_name, transcript)
         if db.postgres_enabled():
-            from cloud_jobs import submit
+            from storage.cloud_jobs import submit
         else:
-            from local_jobs import submit
+            from analysis.local_jobs import submit
         with st.spinner("자료를 등록하는 중입니다."):
             name, raw = pack_materials([(f.name,f.getvalue()) for f in books])
             existing = submit(user(),course,title.strip(),name,transcript_name,raw,transcript,len(books))

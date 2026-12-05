@@ -7,6 +7,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
 def postgres_enabled():
     return bool(os.environ.get("LECTURE_DATABASE_URL"))
 
@@ -32,7 +35,7 @@ def database():
         with postgres_connection() as connection:
             yield PostgresQueries(connection)
         return
-    path = Path(os.environ.get("LECTURE_DB_PATH", Path(__file__).parent / "data" / "library.sqlite3"))
+    path = Path(os.environ.get("LECTURE_DB_PATH", ROOT / "data" / "library.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
@@ -60,7 +63,7 @@ def database():
                 lecture INTEGER PRIMARY KEY REFERENCES lectures(id), content BLOB NOT NULL
             );
         """)
-        db.executescript((Path(__file__).parent / "deploy" / "study.sql").read_text(encoding="utf-8"))
+        db.executescript((ROOT / "deploy" / "study.sql").read_text(encoding="utf-8"))
         with db:
             yield db
     finally:
@@ -92,21 +95,7 @@ def authenticate(name, password, register=False):
         raise ValueError("아이디와 비밀번호를 확인해 주세요.")
 
 
-def save_lecture(user, lecture):
-    if lecture.get("job_id"):
-        with database() as db:
-            row = db.execute("SELECT id FROM lectures WHERE owner=? AND fingerprint=?",
-                             (user, lecture["job_id"])).fetchone()
-            if row:
-                return row["id"]
-            raise ValueError("강의 자료가 삭제되었습니다. 자료함에서 다른 강의를 열어 주세요.")
-    with database() as db:
-        return persist_lecture(db, user, lecture)
-
-
-def persist_lecture(db, user, lecture, fingerprint=None):
-    identity = [lecture[k] for k in ("course", "session", "material", "transcript", "pages", "paragraphs")]
-    fingerprint = fingerprint or hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+def persist_lecture(db, user, lecture, fingerprint):
     payload = json.dumps({k: v for k, v in lecture.items() if k != "pdf_bytes"}, ensure_ascii=False)
     lecture_id = db.execute("""
         INSERT INTO lectures(owner,fingerprint,course,session,payload) VALUES(?,?,?,?,?)
@@ -115,19 +104,14 @@ def persist_lecture(db, user, lecture, fingerprint=None):
     if lecture.get("pdf_bytes"):
         db.execute("INSERT INTO pdf_sources VALUES (?,?) ON CONFLICT(lecture) DO UPDATE SET content=excluded.content",
                    (lecture_id, lecture["pdf_bytes"]))
-    from workspace_db import set_details
+    from storage.workspace_db import set_details
     set_details(db, lecture_id, lecture)
     return lecture_id
 
 
-def list_lectures(user):
-    with database() as db:
-        return db.execute("SELECT id,course,session FROM lectures WHERE owner=? ORDER BY id DESC", (user,)).fetchall()
-
-
 def delete_lecture(user, lecture_id):
     if postgres_enabled():
-        from cloud_jobs import delete_cloud_lecture
+        from storage.cloud_jobs import delete_cloud_lecture
         delete_cloud_lecture(user, lecture_id)
         return
     with database() as db:
@@ -147,23 +131,13 @@ def load_lecture(user, lecture_id):
             return None
         lecture = json.loads(row["payload"])
         if lecture.get("job_id") and lecture["material"].lower().endswith(".pdf"):
-            from cloud_jobs import read_source
+            from storage.cloud_jobs import read_source
             lecture["pdf_bytes"] = read_source(lecture["job_id"], "material")
             return lecture
         pdf = db.execute("SELECT content FROM pdf_sources WHERE lecture=?", (lecture_id,)).fetchone()
         if pdf:
             lecture["pdf_bytes"] = pdf["content"]
         return lecture
-
-
-def record_attempt(user, lecture_id, question, answer, score, feedback):
-    with database() as db:
-        saved = db.execute("""
-            INSERT INTO attempts(lecture,question,answer,score,feedback)
-            SELECT id,?,?,?,? FROM lectures WHERE id=? AND owner=?
-        """, (json.dumps(question, ensure_ascii=False), answer, score, feedback, lecture_id, user))
-        if not saved.rowcount:
-            raise ValueError("내 자료함에서 강의를 다시 열어 주세요.")
 
 
 def history(user):
