@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 from cloud_analysis import (
     LECTURE_SUMMARY_VERSION, MATCHING_VERSION, advance, match_next, read_pages, rechunk_transcript, summarize_transcript_next,
 )
-from materials import TRANSCRIPT_CHUNK_LIMIT, extract_transcript
+from materials import TRANSCRIPT_CHUNK_LIMIT, collect_transcript, extract_transcript, pack_transcripts
+from study import study_units
 
 
 class TranscriptMatchTests(unittest.TestCase):
@@ -69,6 +70,35 @@ class TranscriptMatchTests(unittest.TestCase):
         match_next(conn, "job", preview)
         self.assertEqual(ask.call_args.args[1]["직전 문단의 연결 페이지"], 1)
         self.assertEqual(preview["match_reasons"], [None, "모델이 연결하지 않음", "녹취 인용 불일치"])
+
+    @patch("cloud_analysis.ask_model")
+    def test_new_recording_can_return_to_an_earlier_page(self, ask):
+        name, raw = pack_transcripts([
+            ("1.txt", "큐는 선입선출입니다.".encode()),
+            ("2.txt", "스택은 후입선출입니다.".encode("cp949")),
+            ("3.txt", "큐를 복습합니다.".encode("utf-16")),
+        ])
+        preview = {"pages": ["스택 후입선출", "큐 선입선출"], "generated": {}}
+        preview.update(collect_transcript(name, raw))
+        conn = Mock()
+        expected_pages = (2, 1, 2)
+        conn.execute.return_value.fetchall.side_effect = [
+            [{"paragraph": number, "page": page, "score": 0.8}]
+            for number, page in enumerate(expected_pages, 1)
+        ]
+        ask.side_effect = [{"matches": [{"paragraph": number, "page": page,
+                            "page_quote": preview["pages"][page - 1],
+                            "transcript_quote": preview["paragraphs"][number - 1]}]}
+                           for number, page in enumerate(expected_pages, 1)]
+        for number in range(1, 4):
+            match_next(conn, "job", preview)
+            self.assertEqual(conn.execute.call_args.args[1], ("job", number, number))
+            self.assertIsNone(ask.call_args.args[1]["직전 문단의 연결 페이지"])
+
+        self.assertEqual(preview["recording_refs"], [(0, 1), (1, 1), (2, 1)])
+        self.assertEqual(preview["recording_files"], ["1.txt", "2.txt", "3.txt"])
+        self.assertEqual([p for p, _ in preview["matches"]], list(expected_pages))
+        self.assertEqual([n for n, _ in study_units(preview)[1]["linked"]], [1, 3])
 
 
 class TranscriptSplitTests(unittest.TestCase):
@@ -136,6 +166,7 @@ class LectureSummaryTests(unittest.TestCase):
             "pages": ["교재 첫 쪽", "교재 둘째 쪽"],
             "paragraphs": ["앞부분", "교재 없는 예시", "시험 강조"],
             "matches": [(2, 0.2), (None, 0.1), (1, 0.3)],
+            "recording_refs": [(0, 1), (0, 2), (1, 1)],
         }
         summarize_transcript_next(preview)
         self.assertIn("summary_progress", preview)
@@ -148,6 +179,7 @@ class LectureSummaryTests(unittest.TestCase):
         self.assertEqual(second["관련 교재 발췌"], {1: "교재 첫 쪽"})
         excerpts = first["다음 녹취"] + second["다음 녹취"]
         self.assertEqual([item["문단"] for item in excerpts], [1, 2, 2, 3])
+        self.assertEqual([item["수업 녹취 파일 순서"] for item in excerpts], [1, 1, 1, 2])
         self.assertIsNone(excerpts[1]["관련 교재 위치"])
         self.assertEqual("".join(item["녹취"] for item in excerpts), "".join(preview["paragraphs"]))
         self.assertEqual(preview["lecture_summary"], "완성된 강의 노트")

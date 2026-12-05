@@ -13,9 +13,11 @@ from pypdf import PdfReader
 
 TRANSCRIPT_CHUNK_LIMIT = 600
 TRANSCRIPT_SENTENCE_BREAK = re.compile(r"(?<=[.!?。…])\s+|\n")
+MATERIAL_BUNDLE_NAME = "materials.lecture"
+TRANSCRIPT_BUNDLE_NAME = "recordings.lecture"
 
 
-def pack_materials(files):
+def _pack_files(files, bundle_name):
     if len(files) == 1:
         return files[0]
     stream = BytesIO()
@@ -23,11 +25,11 @@ def pack_materials(files):
         archive.writestr(ZipInfo("names.json"), json.dumps([name for name, _ in files]))
         for index, (_, raw) in enumerate(files):
             archive.writestr(ZipInfo(str(index)), raw)
-    return "materials.lecture", stream.getvalue()
+    return bundle_name, stream.getvalue()
 
 
-def unpack_materials(name, raw):
-    if name != "materials.lecture":
+def _unpack_files(name, raw, bundle_name):
+    if name != bundle_name:
         yield name, raw
         return
     with ZipFile(BytesIO(raw)) as archive:
@@ -35,9 +37,17 @@ def unpack_materials(name, raw):
             yield filename, archive.read(str(i))
 
 
+def pack_materials(files):
+    return _pack_files(files, MATERIAL_BUNDLE_NAME)
+
+
+def pack_transcripts(files):
+    return _pack_files(files, TRANSCRIPT_BUNDLE_NAME) if files else ("", b"")
+
+
 def collect_pages(name, raw, extract, on_pdf=None):
     pages, refs, files = [], [], []
-    for filename, content in unpack_materials(name, raw):
+    for filename, content in _unpack_files(name, raw, MATERIAL_BUNDLE_NAME):
         file_index = len(files)
         files.append(filename)
         try:
@@ -105,6 +115,20 @@ def extract_transcript(data: bytes) -> list[str]:
     if not paragraphs:
         raise ValueError("녹취 파일에 텍스트가 없습니다.")
     return paragraphs
+
+
+def collect_transcript(name, raw):
+    paragraphs, refs, files = [], [], []
+    if name:
+        for filename, content in _unpack_files(name, raw, TRANSCRIPT_BUNDLE_NAME):
+            try:
+                chunks = extract_transcript(content)
+            except ValueError as exc:
+                raise ValueError(f"{filename} · {exc}") from exc
+            refs.extend((len(files), number) for number in range(1, len(chunks) + 1))
+            files.append(filename)
+            paragraphs.extend(chunks)
+    return {"paragraphs": paragraphs, "recording_refs": refs, "recording_files": files}
 
 
 def split_long_paragraph(paragraph):

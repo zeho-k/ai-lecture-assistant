@@ -7,7 +7,7 @@ from study_ui import confirm_delete
 def settings():
     st.title("설정")
     st.subheader("계정")
-    st.text_input("이메일",value=st.session_state.username,disabled=True)
+    st.text_input("아이디",value=st.session_state.username,disabled=True)
     with st.expander("비밀번호 변경"), st.form("change_pw",clear_on_submit=True):
         old = st.text_input("현재 비밀번호",type="password")
         new = st.text_input("새 비밀번호",type="password")

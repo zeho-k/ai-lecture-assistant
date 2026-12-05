@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 
 from cloud_jobs import enqueue, read_source, source_blob
 from library_db import postgres_connection
-from materials import TRANSCRIPT_CHUNK_LIMIT, collect_pages, extract_material, extract_transcript, split_long_paragraph
+from materials import TRANSCRIPT_CHUNK_LIMIT, collect_pages, collect_transcript, extract_material, split_long_paragraph
 from study import ask_model, contains_quote, generate_recording_explanation, generate_unit, study_units
 from matching_rules import transcript_for_matching
 
@@ -64,8 +64,17 @@ def embed_next(conn, job_id, preview):
 
 def match_next(conn, job_id, preview):
     progress = preview.setdefault("match_progress", [])
-    start = len(progress) + 1
-    paragraphs = preview["paragraphs"][start - 1:start - 1 + MATCH_BATCH_SIZE]
+    offset = len(progress)
+    start = offset + 1
+    end = min(offset + MATCH_BATCH_SIZE, len(preview["paragraphs"]))
+    refs = preview.get("recording_refs")
+    previous_page = progress[-1][0] if progress else None
+    if refs and offset < end:
+        recording = refs[offset][0]
+        end = next((i for i in range(offset + 1, end) if refs[i][0] != recording), end)
+        if offset and refs[offset - 1][0] != recording:
+            previous_page = None
+    paragraphs = preview["paragraphs"][offset:end]
     ranked = {number: {} for number in range(start, start + len(paragraphs))}
     rows = conn.execute("""
         SELECT t.position AS paragraph, matches.position AS page, matches.score
@@ -97,7 +106,7 @@ def match_next(conn, job_id, preview):
             'page는 해당 녹취의 pages 목록에서만 선택하세요. 선택한 경우 교재와 녹취에서 서로 연결을 뒷받침하는 '
             '구체적인 원문 구절을 각각 그대로 인용하세요. 후보를 받는 모든 문단에 대해 JSON '
             '{"matches":[{"paragraph":1,"page":2,"page_quote":"교재 인용","transcript_quote":"녹취 인용"}]} 형식으로 답하세요.',
-            {"녹취": candidates, "교재": excerpts, "직전 문단의 연결 페이지": progress[-1][0] if progress else None},
+            {"녹취": candidates, "교재": excerpts, "직전 문단의 연결 페이지": previous_page},
         )
         entries = result.get("matches")
         if not isinstance(entries, list) or any(
@@ -182,13 +191,17 @@ def summarize_transcript_next(preview):
     progress = preview.get("summary_progress", {})
     index, offset = progress.get("cursor", (0, 0))
     paragraphs = preview["paragraphs"]
+    refs = preview.get("recording_refs")
     excerpts, pages = [], {}
     remaining = TRANSCRIPT_WINDOW
     while index < len(paragraphs) and remaining:
         paragraph = paragraphs[index]
         text = paragraph[offset:offset + remaining]
         page = preview["matches"][index][0]
-        excerpts.append({"문단": index + 1, "녹취": text, "관련 교재 위치": page})
+        excerpt = {"문단": index + 1, "녹취": text, "관련 교재 위치": page}
+        if refs:
+            excerpt["수업 녹취 파일 순서"] = refs[index][0] + 1
+        excerpts.append(excerpt)
         if page is not None and len(pages) < 8:
             pages[page] = preview["pages"][page - 1][:600]
         remaining -= len(text)
@@ -198,7 +211,8 @@ def summarize_transcript_next(preview):
             offset = 0
 
     result = ask_model(
-        '녹취를 시간순으로 읽어 강의 노트를 작성하세요. 이전 노트가 있으면 다음 녹취를 맥락에 맞게 이어 정리하세요. '
+        '녹취를 제공된 수업 및 문단 순서로 읽어 강의 노트를 작성하세요. '
+        '파일이 바뀌면 다음 수업의 녹취입니다. 이전 노트가 있으면 이어 정리하세요. '
         '교수의 설명 순서를 따라 개념의 관계, 예시, 질문, 보충 설명, 시험 관련 강조를 보존하세요. '
         '관련 교재는 용어를 확인하는 데 사용하세요. 녹취가 설명하지 않은 교재 내용을 교수 발언으로 적지 마세요. '
         '관련 교재 위치가 없는 녹취도 강의 내용이면 포함하세요. '
@@ -221,7 +235,15 @@ def rechunk_transcript(conn, job_id, preview):
     paragraphs = preview["paragraphs"]
     if not any(len(paragraph) > TRANSCRIPT_CHUNK_LIMIT for paragraph in paragraphs):
         return
-    preview["paragraphs"] = [chunk for paragraph in paragraphs for chunk in split_long_paragraph(paragraph)]
+    parts = [list(split_long_paragraph(paragraph)) for paragraph in paragraphs]
+    preview["paragraphs"] = [chunk for chunks in parts for chunk in chunks]
+    if preview.get("recording_refs"):
+        refs, counts = [], {}
+        for (file_index, _), chunks in zip(preview["recording_refs"], parts, strict=True):
+            previous_count = counts.get(file_index, 0)
+            counts[file_index] = previous_count + len(chunks)
+            refs.extend((file_index, n) for n in range(previous_count + 1, counts[file_index] + 1))
+        preview["recording_refs"] = refs
     # References use paragraph numbers, so split text requires new derived results.
     for key in ("matches", "previous_matches", "match_progress", "match_reasons", "matching_version",
                 "summary_progress", "lecture_summary", "summary_version", "recorded_explanations"):
@@ -267,8 +289,8 @@ def advance(job_id, *, rematch=False):
             raw = read_source(job_id, "material")
             notes = read_source(job_id, "transcript") if job["transcript"] else b""
             preview.update(collect_pages(job["material"], raw, read_pages, save_image))
-            preview.update(job_id=str(job_id), generated={}, size=len(raw)+len(notes),
-                           paragraphs=extract_transcript(notes) if notes else [])
+            preview.update(collect_transcript(job["transcript"], notes))
+            preview.update(job_id=str(job_id), generated={}, size=len(raw)+len(notes))
             if not any(preview["pages"]):
                 raise ValueError("텍스트가 있는 PDF 또는 PPTX가 필요합니다.")
         elif "matches" not in preview:

@@ -3,7 +3,7 @@ from zipfile import ZipFile
 import streamlit as st
 import pypdfium2 as pdfium
 from navigation import current, go, link
-from materials import render_page
+from materials import MATERIAL_BUNDLE_NAME, render_page
 from study import EMPHASIS, study_units
 
 
@@ -26,13 +26,22 @@ def original(lecture,page):
     raw = lecture.get("pdf_bytes")
     if not raw:
         return None
-    if lecture["material"]=="materials.lecture":
+    if lecture["material"]==MATERIAL_BUNDLE_NAME:
         with ZipFile(BytesIO(raw)) as archive:
             raw = archive.read(str(i))
     try:
         return render_page(raw,n-1)
     except (pdfium.PdfiumError,ValueError,OSError):
         return None
+
+
+def recording_label(lecture, index):
+    label = f"녹취 문단 {index}"
+    if lecture.get("recording_refs"):
+        file_index, position = lecture["recording_refs"][index - 1]
+        name = lecture["recording_files"][file_index]
+        return f"{label} · 파일 {file_index + 1} {name} · 파일 내 문단 {position}"
+    return label
 
 
 @st.dialog("원본 슬라이드",width="large")
@@ -109,7 +118,7 @@ def summary():
                 with st.expander("녹취 원문 보기", expanded=not explanation):
                     for idx, body in linked:
                         suffix = " · 설명 근거" if idx in cited else ""
-                        st.caption(f"녹취 문단 {idx}{suffix}")
+                        st.caption(recording_label(lecture, idx) + suffix)
                         if EMPHASIS.search(body):
                             st.warning("★ 강조 · "+body)
                         else:
@@ -119,6 +128,7 @@ def summary():
         if not extras:
             st.caption("보충 설명이 없습니다.")
         for i,t in extras:
-            st.text(f"문단 {i} · {t}")
+            st.caption(recording_label(lecture, i))
+            st.text(t)
     if st.button("문제 만들기",type="primary"):
         go("setup",scope_terms=[])

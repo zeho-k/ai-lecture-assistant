@@ -7,7 +7,7 @@ from functools import lru_cache
 
 import library_db as db
 import workspace_db as records
-from materials import collect_pages, extract_material, extract_transcript
+from materials import collect_pages, collect_transcript, extract_material
 from matching import LectureMatcher
 from study import ai_configured, generate_unit, study_units
 
@@ -46,7 +46,7 @@ def process(key):
         preview.update(collect_pages(job["material"],job["raw"],extract_material))
         if not any(preview["pages"]):
             raise ValueError("텍스트를 추출할 수 없습니다. 문자 인식된 PDF를 올려 주세요.")
-        preview["paragraphs"] = extract_transcript(job["notes"]) if job["transcript"] else []
+        preview.update(collect_transcript(job["transcript"], job["notes"]))
         preview["matches"] = matcher().match(preview["pages"],preview["paragraphs"]) if preview["paragraphs"] else []
         preview.update(pdf_bytes=job["raw"],size=len(job["raw"])+len(job["notes"]))
         if ai_configured():
