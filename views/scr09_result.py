@@ -12,6 +12,7 @@ def results():
     rows = list(zip(questions,body["results"]))
     graded = [r for _,r in rows if r["score"] is not None]
     correct = sum(r["score"]==1 for r in graded)
+    pending = len(rows) - len(graded)
     st.title("채점 결과")
     st.metric("점수",f"{correct} / {len(graded)}",help="채점 완료 문항 중 만점을 받은 문항 수")
     st.caption(f"정답률 {correct/len(graded):.0%}" if graded else "채점 대기 중")
@@ -20,6 +21,8 @@ def results():
         col.metric(kind,f"{scores.count(1)} / {len(scores)}")
     wrong = len(graded)-correct
     st.caption(f"오답 {wrong}개가 오답 노트에 저장되었습니다.")
+    if pending:
+        st.warning(f"답안은 저장됐습니다. 채점 보류 문항 {pending}개는 각 문항에서 다시 채점할 수 있습니다.")
     only_wrong = st.radio("보기",["전체","오답만"],horizontal=True)=="오답만"
     if only_wrong and not wrong:
         st.info("틀린 문항이 없습니다.")

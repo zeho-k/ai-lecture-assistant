@@ -82,6 +82,8 @@ def ai_configured():
 
 
 def ask_model(instructions, data):
+    if not ai_configured():
+        raise ValueError("Azure OpenAI 연결 설정이 필요합니다.")
     endpoint = os.environ["AZURE_OPENAI_ENDPOINT"].rstrip("/")
     try:
         response = requests.post(endpoint + "/openai/v1/chat/completions",

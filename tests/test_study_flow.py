@@ -7,6 +7,8 @@ from unittest.mock import patch
 from analysis.study import generate_recording_explanation, generate_unit, grade, local_questions, study_units
 from storage import library_db as db
 from storage import workspace_db as records
+from views.scr08_quiz import submit_quiz
+from views.study_ui import evaluate
 
 
 class StudyFlowTests(unittest.TestCase):
@@ -60,6 +62,38 @@ class StudyFlowTests(unittest.TestCase):
             questions[0]["source"] = "원문에 없는 내용"
             with self.assertRaises(ValueError):
                 generate_unit(self.lecture, unit)
+
+    def test_ai_essay_submission_is_saved_when_model_is_unconfigured(self):
+        owner = db.authenticate("학생A", "local-demo-A", True)
+        lecture_id = self.store_lecture(owner)
+        question = {"kind": "서술형", "engine": "Azure OpenAI", "lecture": lecture_id}
+        answer = "나중에 넣은 데이터를 먼저 꺼냅니다."
+        run = records.new_quiz(owner, [question])
+        body, _ = records.quiz_run(owner, run)
+        body["answers"]["0"] = answer
+
+        with (
+            patch.dict(os.environ, {"AZURE_OPENAI_ENDPOINT": "", "AZURE_OPENAI_API_KEY": ""}),
+            patch("analysis.study.requests.post") as post,
+            patch("views.scr08_quiz.st.spinner"),
+            patch("views.scr08_quiz.user", return_value=owner),
+            patch("views.scr08_quiz.go") as go,
+        ):
+            submit_quiz(run, body)
+            post.assert_not_called()
+            go.assert_called_once_with("result")
+
+        saved, status = records.quiz_run(owner, run)
+        self.assertEqual(status, "done")
+        self.assertEqual(saved["answers"]["0"], answer)
+        self.assertIsNone(saved["results"][0]["score"])
+        self.assertEqual(db.history(owner), [])
+
+        with patch("analysis.study.ask_model", return_value={"score": 2, "feedback": "순서가 정확합니다."}):
+            saved["results"][0] = evaluate(question, answer)
+        records.finish(owner, run, saved, retry_index=0)
+        records.finish(owner, run, saved, retry_index=0)
+        self.assertEqual([r["score"] for r in db.history(owner)], [1])
 
     @patch("analysis.study.ask_model")
     def test_recording_explanation_uses_only_verified_linked_transcript_quotes(self, ask):
