@@ -133,18 +133,13 @@ def generate_unit(preview, unit):
     source = preview["pages"][unit["page"]-1]
     data = {"교재 위치": unit["page"], "교재": source, "연결된 녹취": unit["linked"]}
     result = ask_model(
-        '제공된 교재와 녹취로 단원 요약 및 세 문제를 만드세요. JSON 형식은 '
-        '{"summary":"통합 요약","keywords":[{"term":"원문 용어","definition":"문맥상 정의","importance":"높음 또는 기본"}],'
-        '"questions":[{"kind":"객관식|단답형|서술형","prompt":"질문",'
-        '"answer":"정답 또는 모범답","source":"자료에서 그대로 인용한 근거 문장","options":["객관식 보기"]}]}입니다. '
-        '교재 또는 녹취에 실제 등장하는 핵심 용어를 1~4개 고르세요. 강조된 발언에 근거해 중요도를 정하세요. '
-        '각 유형 한 문제씩 출제하고, 객관식에는 서로 다른 보기 4개를 쓰고 answer는 정답 보기와 일치시킵니다.', data)
+        '제공된 교재와 녹취로 단원 요약과 키워드를 만드세요. JSON 형식은 '
+        '{"summary":"통합 요약","keywords":[{"term":"원문 용어","definition":"문맥상 정의","importance":"높음 또는 기본"}]}입니다. '
+        '교재 또는 녹취에 실제 등장하는 핵심 용어를 1~4개 고르세요. 강조된 발언에 근거해 중요도를 정하세요.', data)
     evidence = [source, *(text for _, text in unit["linked"])]
     try:
-        questions = result["questions"]
-        if not isinstance(result["summary"], str) or not result["summary"].strip() or len(questions) != 3:
-            raise ValueError
-        if {q["kind"] for q in questions} != {"객관식", "단답형", "서술형"}:
+        summary = result["summary"]
+        if not isinstance(summary, str) or not summary.strip():
             raise ValueError
         keywords = result["keywords"]
         if not isinstance(keywords, list) or not 1 <= len(keywords) <= 4:
@@ -158,21 +153,9 @@ def generate_unit(preview, unit):
                     or keyword["importance"] not in ("높음", "기본")):
                 raise ValueError
             keyword["mentions"] = sum(normalized(body).count(term) for body in preview["paragraphs"])
-        for q in questions:
-            if not all(isinstance(q[k], str) and q[k].strip() for k in ("prompt","answer","source")):
-                raise ValueError
-            if not any(q["source"] in text for text in evidence):
-                raise ValueError
-            q["citation"] = (f"교재 위치 {unit['page']}" if q["source"] in source else
-                             "녹취 문단 " + ", ".join(str(i) for i, text in unit["linked"] if q["source"] in text))
-            if q["kind"] == "객관식" and (not isinstance(q["options"], list) or len(q["options"]) != 4
-                    or not all(isinstance(o,str) and o.strip() for o in q["options"])
-                    or len(set(q["options"])) != 4 or q["answer"] not in q["options"]):
-                raise ValueError
-            q.update(page=unit["page"], topic=unit["title"], engine="Azure OpenAI")
     except (ValueError, TypeError, KeyError) as exc:
-        raise ValueError("생성된 문항의 형식이나 원문 근거를 확인할 수 없습니다. 다시 생성해 주세요.") from exc
-    return {"summary": result["summary"], "questions": questions, "keywords": keywords}
+        raise ValueError(f"슬라이드 {unit['page']}의 요약 또는 키워드 응답을 확인할 수 없습니다. 재처리를 눌러 주세요.") from exc
+    return {"summary": summary, "keywords": keywords}
 
 
 def grade(question, answer, matcher):

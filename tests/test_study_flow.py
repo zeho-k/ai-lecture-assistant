@@ -48,18 +48,17 @@ class StudyFlowTests(unittest.TestCase):
         self.assertEqual([r["score"] for r in db.history(owner)], [1, 0])
         self.assertEqual(db.history(other), [])
 
-    def test_ai_questions_require_real_evidence(self):
+    def test_ai_analysis_generates_summary_and_grounded_keywords_without_questions(self):
         unit = study_units(self.lecture)[0]
-        questions = local_questions(unit, study_units(self.lecture))
-        questions[0]["options"] = ["스택", "큐", "트리", "그래프"]
-        response = {"summary": "스택을 복습합니다.", "questions": questions,
+        response = {"summary": "스택을 복습합니다.",
                     "keywords": [{"term":"스택", "definition":"후입선출 자료구조", "importance":"높음"}]}
-        with patch("analysis.study.ask_model", return_value=response):
-            questions[0]["source"] = self.lecture["paragraphs"][0]
+        with patch("analysis.study.ask_model", return_value=response) as ask:
             result = generate_unit(self.lecture, unit)
+            self.assertEqual(set(result), {"summary", "keywords"})
+            self.assertEqual(result["summary"], "스택을 복습합니다.")
             self.assertEqual(result["keywords"][0]["mentions"], 1)
-            self.assertEqual(result["questions"][0]["citation"], "녹취 문단 1")
-            questions[0]["source"] = "원문에 없는 내용"
+            self.assertNotIn('"questions"', ask.call_args.args[0])
+            response["keywords"][0]["term"] = "원문에 없는 용어"
             with self.assertRaises(ValueError):
                 generate_unit(self.lecture, unit)
 
